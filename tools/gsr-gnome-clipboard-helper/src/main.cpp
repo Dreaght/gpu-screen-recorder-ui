@@ -1,5 +1,7 @@
 #include "../include/UplinkSocketReceiver.hpp"
+#include "../include/FakeUplinkSource.hpp"
 #include "../include/StubDownlinkSink.hpp"
+#include "../include/GnomeClipboardDbus.hpp"
 #include <poll.h>
 #include <errno.h>
 #include <stdio.h>
@@ -74,8 +76,8 @@ static int run_bridge(UplinkSource &uplink, DownlinkSink &downlink) {
 }
 
 int main() {
-    std::unique_ptr<UplinkSource> uplink = std::make_unique<UplinkSocketReceiver>(UPLINK_FD);
-    std::unique_ptr<DownlinkSink> downlink = std::make_unique<StubDownlinkSink>();
+    std::unique_ptr<UplinkSource> uplink = std::make_unique<FakeUplinkSource>("/usr/share/pixmaps/fedora-logo-small.png");
+    std::unique_ptr<DownlinkSink> downlink = std::make_unique<GnomeClipboardDbus>(DbusClipboardConfig{});
 
     return run_bridge(*uplink, *downlink);
 }
