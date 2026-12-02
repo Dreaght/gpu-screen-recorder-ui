@@ -156,6 +156,7 @@ executable(
 executable(
     'gsr-gnome-helper',
     [
+        'tools/gsr-gnome-extension-utils/GnomeExtensionInstaller.cpp',
         'tools/gsr-gnome-helper/main.cpp'
     ],
     install : true,
@@ -167,6 +168,7 @@ executable(
 executable(
     'gsr-gnome-clipboard-helper',
     [
+        'tools/gsr-gnome-extension-utils/GnomeExtensionInstaller.cpp',
         'tools/gsr-gnome-clipboard-helper/src/UplinkSocketReceiver.cpp',
         'tools/gsr-gnome-clipboard-helper/src/GnomeClipboardDbus.cpp',
         'tools/gsr-gnome-clipboard-helper/src/main.cpp'
