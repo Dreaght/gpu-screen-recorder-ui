@@ -11,17 +11,19 @@ from pathlib import Path
 import base64
 import json
 import signal
+from pathlib import Path
 
 import gi
 gi.require_version("Gio", "2.0")
 from gi.repository import Gio, GLib
 
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 BUILD_DIR = "buildDir"
 GSR_UI_BIN = f"{BUILD_DIR}/gsr-ui"
 HELPER_BUILD_BIN = f"{BUILD_DIR}/gsr-gnome-clipboard-helper"
 ROOT_TEST_BIN = "/tmp/gsr-gnome-clipboard-helper-e2e-root"
 EXTENSION_UUID = "gpu-screen-recorder-clipboard@dec05eba.com"
-EXTENSION_SOURCE_DIR = "/home/dreaght/CLionProjects/gpu-screen-recorder-ui/tools/gsr-gnome-clipboard-helper/extension"
+EXTENSION_SOURCE_DIR = str(REPO_ROOT / "tools/gsr-gnome-clipboard-helper/extension")
 DBUS_DEST = "com.dec05eba.gpu_screen_recorder.Clipboard"
 
 # Update if your gsr-ui saves screenshots elsewhere
