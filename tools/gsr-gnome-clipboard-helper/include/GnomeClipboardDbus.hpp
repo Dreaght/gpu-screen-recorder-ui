@@ -1,7 +1,9 @@
 #pragma once
 
 #include "DownlinkSink.hpp"
+#include "../../gsr-gnome-extension-utils/GnomeExtensionInstaller.hpp"
 #include <dbus/dbus.h>
+#include <optional>
 #include <string>
 
 struct DbusClipboardConfig {
@@ -9,6 +11,7 @@ struct DbusClipboardConfig {
     std::string object_path = "/com/dec05eba/gpu_screen_recorder/Clipboard";
     std::string interface_name = "com.dec05eba.gpu_screen_recorder.Clipboard";
     std::string method_name = "SetImageFromFD";
+    std::optional<GnomeExtensionInstallConfig> extension_install;
 };
 
 class GnomeClipboardDbus : public DownlinkSink {

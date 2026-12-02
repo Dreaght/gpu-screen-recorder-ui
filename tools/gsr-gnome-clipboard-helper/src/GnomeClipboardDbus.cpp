@@ -12,12 +12,15 @@
 
 GnomeClipboardDbus::GnomeClipboardDbus(DbusClipboardConfig config)
     : config_(std::move(config)) {
-    if(!init_sandbox()) {
-        fprintf(stderr, "Error: GnomeClipboardDbus: failed to initialize seccomp sandbox\n");
-        return;
-    }
     if(!init_dbus()) {
         fprintf(stderr, "Error: GnomeClipboardDbus: failed to connect to session D-Bus\n");
+        return;
+    }
+    if(config_.extension_install.has_value()) {
+        ensure_gnome_extension_installed_and_enabled(conn_, *config_.extension_install);
+    }
+    if(!init_sandbox()) {
+        fprintf(stderr, "Error: GnomeClipboardDbus: failed to initialize seccomp sandbox\n");
         return;
     }
     connected_ = true;

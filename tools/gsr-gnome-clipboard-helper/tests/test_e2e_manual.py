@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 import base64
 import json
+import signal
 
 import gi
 gi.require_version("Gio", "2.0")
@@ -19,7 +20,8 @@ BUILD_DIR = "buildDir"
 GSR_UI_BIN = f"{BUILD_DIR}/gsr-ui"
 HELPER_BUILD_BIN = f"{BUILD_DIR}/gsr-gnome-clipboard-helper"
 ROOT_TEST_BIN = "/tmp/gsr-gnome-clipboard-helper-e2e-root"
-EXTENSION_UUID = "fd-clipboard@test"
+EXTENSION_UUID = "gpu-screen-recorder-clipboard@dec05eba.com"
+EXTENSION_SOURCE_DIR = "/home/dreaght/CLionProjects/gpu-screen-recorder-ui/tools/gsr-gnome-clipboard-helper/extension"
 DBUS_DEST = "com.dec05eba.gpu_screen_recorder.Clipboard"
 
 # Update if your gsr-ui saves screenshots elsewhere
@@ -100,7 +102,7 @@ MIME_BY_EXT = {
     ".webp": "image/webp",
 }
 
-def wait_for_matching_clipboard(env: dict[str, str], filepath: str, expected_bytes: bytes, timeout: float = 5.0) -> bytes:
+def wait_for_matching_clipboard(filepath: str, expected_bytes: bytes, timeout: float = 5.0) -> bytes:
     ext = Path(filepath).suffix.lower()
     mime = MIME_BY_EXT.get(ext, "image/png")
     expected_hash = sha256_bytes(expected_bytes)
@@ -116,17 +118,18 @@ def wait_for_matching_clipboard(env: dict[str, str], filepath: str, expected_byt
         time.sleep(0.1)
 
     if last_clip is None:
-        raise AssertionError(
-            f"Timed out waiting for {mime} on GTK4 clipboard (WAYLAND_DISPLAY={env.get('WAYLAND_DISPLAY')}) after saving {filepath}"
-        )
+        raise AssertionError(f"Timed out waiting for {mime} on GNOME Shell clipboard after saving {filepath}")
     raise AssertionError(
         f"SHA256 mismatch for {filepath} ({mime}): disk={len(expected_bytes)}B vs clip={len(last_clip)}B"
     )
 
 
-@contextmanager
-def isolated_gnome_shell(allow_exe: str):
-    xdg_config_home = tempfile.mkdtemp(prefix="gsr-e2e-test-")
+def setup_sandbox_dirs() -> tuple[str, str, str]:
+    sandbox_root = tempfile.mkdtemp(prefix="gsr-e2e-sandbox-")
+    xdg_config_home = os.path.join(sandbox_root, "config")
+    xdg_data_home = os.path.join(sandbox_root, "data")
+    os.makedirs(xdg_config_home, exist_ok=True)
+    os.makedirs(xdg_data_home, exist_ok=True)
 
     config_dir = os.path.join(xdg_config_home, "gpu-screen-recorder")
     os.makedirs(config_dir, exist_ok=True)
@@ -137,15 +140,50 @@ def isolated_gnome_shell(allow_exe: str):
         with open(os.path.join(config_dir, "config_ui"), "w") as f:
             f.write('{"screenshot": {"save_screenshot_to_clipboard": true, "save_screenshot_to_disk": true}}')
 
-    runtime_dir = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
-    existing_sockets = {
-        name for name in os.listdir(runtime_dir)
-        if name.startswith("wayland-") and not name.endswith(".lock")
-    }
+    return sandbox_root, xdg_config_home, xdg_data_home
 
+
+def wait_for_dbus_owner(bus: Gio.DBusConnection, timeout: float = 15.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            owner = bus.call_sync(
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "GetNameOwner",
+                GLib.Variant("(s)", (DBUS_DEST,)),
+                GLib.VariantType("(s)"),
+                Gio.DBusCallFlags.NONE,
+                500,
+                None,
+            )
+            if owner:
+                return
+        except GLib.Error:
+            pass
+        time.sleep(0.1)
+    raise TimeoutError(f"Timed out waiting for D-Bus name {DBUS_DEST}")
+
+
+def stop_gsr_ui(ui_proc: subprocess.Popen):
+    if ui_proc.poll() is None:
+        ui_proc.send_signal(signal.SIGINT)
+        try:
+            ui_proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            ui_proc.kill()
+            ui_proc.wait()
+    subprocess.run(["pkill", "-9", "-x", "gsr-ui"], capture_output=True)
+
+
+@contextmanager
+def isolated_gnome_shell(allow_exe: str, xdg_config_home: str, xdg_data_home: str):
     env = os.environ.copy()
     env["XDG_CONFIG_HOME"] = xdg_config_home
+    env["XDG_DATA_HOME"] = xdg_data_home
     env["GSR_CLIPBOARD_TEST_ALLOW_EXE"] = allow_exe
+    env["GSR_CLIPBOARD_EXTENSION_SOURCE_DIR"] = EXTENSION_SOURCE_DIR
 
     shell_proc = subprocess.Popen(
         ["gnome-shell", "--headless", "--virtual-monitor", "1280x720", "--unsafe-mode"],
@@ -157,40 +195,48 @@ def isolated_gnome_shell(allow_exe: str):
         bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
-            subprocess.run(
-                ["gnome-extensions", "enable", EXTENSION_UUID],
-                env=env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
             try:
-                owner = bus.call_sync(
-                    "org.freedesktop.DBus",
-                    "/org/freedesktop/DBus",
-                    "org.freedesktop.DBus",
-                    "GetNameOwner",
-                    GLib.Variant("(s)", (DBUS_DEST,)),
-                    GLib.VariantType("(s)"),
+                bus.call_sync(
+                    "org.gnome.Shell",
+                    "/org/gnome/Shell",
+                    "org.gnome.Shell.Extensions",
+                    "ListExtensions",
+                    None,
+                    None,
                     Gio.DBusCallFlags.NONE,
                     500,
                     None,
                 )
-                if owner:
-                    break
+                break
             except GLib.Error:
                 time.sleep(0.1)
         else:
-            raise TimeoutError(f"Timed out waiting for D-Bus name {DBUS_DEST}")
+            raise TimeoutError("Timed out waiting for gnome-shell D-Bus service")
 
-        # Detect the nested devkit compositor socket for wl-paste
-        new_sockets = {
-                          name for name in os.listdir(runtime_dir)
-                          if name.startswith("wayland-") and not name.endswith(".lock")
-                      } - existing_sockets
-        devkit_wayland = sorted(new_sockets).pop() if new_sockets else env.get("WAYLAND_DISPLAY", "")
+        # In Phase 2 (when extension is already installed), wait until GNOME Shell finishes scanning it on disk
+        ext_dir = os.path.join(xdg_data_home, "gnome-shell", "extensions", EXTENSION_UUID)
+        if os.path.exists(ext_dir):
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                try:
+                    ext_dict, = bus.call_sync(
+                        "org.gnome.Shell",
+                        "/org/gnome/Shell",
+                        "org.gnome.Shell.Extensions",
+                        "GetExtensionInfo",
+                        GLib.Variant("(s)", (EXTENSION_UUID,)),
+                        GLib.VariantType("(a{sv})"),
+                        Gio.DBusCallFlags.NONE,
+                        500,
+                        None,
+                    ).unpack()
+                    if ext_dict:
+                        break
+                except GLib.Error:
+                    pass
+                time.sleep(0.1)
 
-        yield env, devkit_wayland
-
+        yield env, bus
     finally:
         shell_proc.terminate()
         try:
@@ -198,8 +244,6 @@ def isolated_gnome_shell(allow_exe: str):
         except subprocess.TimeoutExpired:
             shell_proc.kill()
             shell_proc.wait()
-        shutil.rmtree(xdg_config_home, ignore_errors=True)
-
         subprocess.run(["pkill", "-9", "-x", "gsr-ui"], capture_output=True)
 
 
@@ -212,80 +256,87 @@ def main():
         os.execvpe("dbus-run-session", ["dbus-run-session", sys.executable, os.path.abspath(__file__)], env)
 
     helper_bin = prepare_root_owned_helper()
-
-    # Put a symlink named 'gsr-gnome-clipboard-helper' in a temp PATH dir pointing to ROOT_TEST_BIN
     bin_dir = tempfile.mkdtemp(prefix="gsr-e2e-bin-")
     os.symlink(helper_bin, os.path.join(bin_dir, "gsr-gnome-clipboard-helper"))
+    sandbox_root, xdg_config_home, xdg_data_home = setup_sandbox_dirs()
+    installed_ext_dir = os.path.join(xdg_data_home, "gnome-shell", "extensions", EXTENSION_UUID)
 
     try:
-        with isolated_gnome_shell(allow_exe=helper_bin) as (shell_env, devkit_wayland):
+        # Phase 1: Fresh machine -> helper installs extension files into XDG_DATA_HOME
+        with isolated_gnome_shell(helper_bin, xdg_config_home, xdg_data_home) as (shell_env, _):
             ui_env = shell_env.copy()
             ui_env["PATH"] = f"{bin_dir}:{ui_env.get('PATH', '')}"
             ui_env["XDG_CURRENT_DESKTOP"] = "GNOME"
 
-            clip_env = shell_env.copy()
-            clip_env["WAYLAND_DISPLAY"] = devkit_wayland
-            clip_env.pop("DISPLAY", None)
+            ui_proc = subprocess.Popen([GSR_UI_BIN], env=ui_env)
+            try:
+                deadline = time.monotonic() + 15.0
+                while time.monotonic() < deadline:
+                    assert ui_proc.poll() is None, f"gsr-ui exited early with code {ui_proc.returncode}"
+                    if os.path.isfile(os.path.join(installed_ext_dir, "extension.js")):
+                        break
+                    time.sleep(0.05)
 
-            print("\n=== E2E Manual Test Ready ===")
-            print(f"Watching screenshots directory: {SCREENSHOTS_DIR}")
-            print("Take as many screenshots in gsr-ui as you want. Close gsr-ui (or press Ctrl+C) to finish.\n")
+                assert os.path.isfile(os.path.join(installed_ext_dir, "extension.js")), (
+                    "Phase 1 failed: helper did not install extension.js on first launch"
+                )
+                print("PASS [Phase 1 - Helper automatically installed GNOME extension]")
+            finally:
+                stop_gsr_ui(ui_proc)
+
+        # Phase 2: Simulated user relog -> GNOME Shell loads extension & helper enables it
+        with isolated_gnome_shell(helper_bin, xdg_config_home, xdg_data_home) as (shell_env, bus):
+            ui_env = shell_env.copy()
+            ui_env["PATH"] = f"{bin_dir}:{ui_env.get('PATH', '')}"
+            ui_env["XDG_CURRENT_DESKTOP"] = "GNOME"
 
             ui_proc = subprocess.Popen([GSR_UI_BIN], env=ui_env)
-
-            deadline = time.monotonic() + 15.0
-            helper_spawned = False
-            while time.monotonic() < deadline:
-                assert ui_proc.poll() is None, f"gsr-ui exited early with code {ui_proc.returncode}"
-                ps = subprocess.run(["pgrep", "-P", str(ui_proc.pid), "-f", "gsr-gnome-clipboard-helper"], capture_output=True)
-                if ps.returncode == 0:
-                    helper_spawned = True
-                    break
-                time.sleep(0.05)
-
-            assert helper_spawned, "Pre-flight failed: gsr-ui did not spawn gsr-gnome-clipboard-helper within 15s"
-
-            time.sleep(0.2)
-            subprocess.run(["gnome-extensions", "enable", EXTENSION_UUID], env=shell_env, check=True)
-
-            last_mtime = time.time()
-            verified_count = 0
-
             try:
-                while ui_proc.poll() is None:
-                    found = find_newest_png(SCREENSHOTS_DIR, last_mtime)
-                    if found:
-                        filepath, mtime = found
-                        last_mtime = mtime
+                wait_for_dbus_owner(bus, timeout=15.0)
+                print("PASS [Phase 2 - Extension enabled & D-Bus active after simulated relog]")
 
-                        # Wait until disk file finishes writing (size stabilizes)
-                        prev_size = -1
-                        while True:
-                            curr_size = os.stat(filepath).st_size
-                            if curr_size > 0 and curr_size == prev_size:
-                                break
-                            prev_size = curr_size
-                            time.sleep(0.03)
+                print("\n=== E2E Manual Test Ready ===")
+                print(f"Watching screenshots directory: {SCREENSHOTS_DIR}")
+                print("Take as many screenshots in gsr-ui as you want. Close gsr-ui (or press Ctrl+C) to finish.\n")
 
-                        with open(filepath, "rb") as f:
-                            disk_bytes = f.read()
+                last_mtime = time.time()
+                verified_count = 0
 
-                        wait_for_matching_clipboard(clip_env, filepath, disk_bytes)
-                        verified_count += 1
-                        print(f"[PASS #{verified_count}] {os.path.basename(filepath)} "
-                              f"({len(disk_bytes)} bytes) matched Wayland clipboard SHA256!")
-                    time.sleep(0.1)
-            except KeyboardInterrupt:
-                ui_proc.terminate()
-                ui_proc.wait()
+                try:
+                    while ui_proc.poll() is None:
+                        found = find_newest_png(SCREENSHOTS_DIR, last_mtime)
+                        if found:
+                            filepath, mtime = found
+                            last_mtime = mtime
 
-            # Verify helper was reaped cleanly when gsr-ui exited
+                            prev_size = -1
+                            while True:
+                                curr_size = os.stat(filepath).st_size
+                                if curr_size > 0 and curr_size == prev_size:
+                                    break
+                                prev_size = curr_size
+                                time.sleep(0.03)
+
+                            with open(filepath, "rb") as f:
+                                disk_bytes = f.read()
+
+                            wait_for_matching_clipboard(filepath, disk_bytes)
+                            verified_count += 1
+                            print(f"[PASS #{verified_count}] {os.path.basename(filepath)} "
+                                  f"({len(disk_bytes)} bytes) matched Wayland clipboard SHA256!")
+                        time.sleep(0.1)
+                except KeyboardInterrupt:
+                    pass
+            finally:
+                stop_gsr_ui(ui_proc)
+
             time.sleep(0.1)
             ps = subprocess.run(["pgrep", "-f", ROOT_TEST_BIN], capture_output=True)
             assert ps.returncode != 0, "Helper process survived after gsr-ui exited!"
             print(f"\nVerified {verified_count} screenshot(s) end-to-end and confirmed helper exited cleanly!")
     finally:
         shutil.rmtree(bin_dir, ignore_errors=True)
+        shutil.rmtree(sandbox_root, ignore_errors=True)
         if os.path.exists(ROOT_TEST_BIN):
             subprocess.run(["sudo", "rm", "-f", ROOT_TEST_BIN], check=False)
 

@@ -89,6 +89,7 @@ add_project_arguments('-DGSR_FLATPAK_VERSION="6.1.7"', language: ['c', 'cpp'])
 
 add_project_arguments('-DKWIN_HELPER_SCRIPT_PATH="' + gsr_ui_resources_path + '/gsrkwinhelper.js"', language: ['c', 'cpp'])
 add_project_arguments('-DGNOME_EXTENSION_SOURCE_DIR="' + gsr_ui_resources_path + '/gnome-extension"', language: ['c', 'cpp'])
+add_project_arguments('-DGNOME_CLIPBOARD_EXTENSION_SOURCE_DIR="' + gsr_ui_resources_path + '/gnome-clipboard-extension"', language: ['c', 'cpp'])
 
 executable(
     meson.project_name(),
@@ -199,6 +200,13 @@ install_data(
     'tools/gsr-gnome-helper/extension/metadata.json',
     'tools/gsr-gnome-helper/extension/extension.js',
     install_dir: join_paths(gsr_ui_resources_path, 'gnome-extension'),
+    install_mode: 'rw-r--r--'
+)
+
+install_data(
+    'tools/gsr-gnome-clipboard-helper/extension/metadata.json',
+    'tools/gsr-gnome-clipboard-helper/extension/extension.js',
+    install_dir: join_paths(gsr_ui_resources_path, 'gnome-clipboard-extension'),
     install_mode: 'rw-r--r--'
 )
 

@@ -1,6 +1,6 @@
 {
-  "uuid": "fd-clipboard@test",
-  "name": "FD Clipboard Test",
-  "description": "Step-by-step FD clipboard test",
-  "shell-version": ["51"]
+  "uuid": "gpu-screen-recorder-clipboard@dec05eba.com",
+  "name": "GPU Screen Recorder Clipboard",
+  "description": "Receives screenshot image FDs from gsr-gnome-clipboard-helper over D-Bus and places them on the Wayland clipboard.",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51"]
 }

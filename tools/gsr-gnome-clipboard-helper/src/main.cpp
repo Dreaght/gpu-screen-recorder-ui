@@ -1,12 +1,11 @@
 #include "../include/UplinkSocketReceiver.hpp"
-#include "../include/FakeUplinkSource.hpp"
-#include "../include/StubDownlinkSink.hpp"
 #include "../include/GnomeClipboardDbus.hpp"
 #include <poll.h>
 #include <errno.h>
 #include <stdio.h>
 #include <memory>
 #include <utility>
+#include <stdlib.h>
 
 static constexpr int UPLINK_FD = 3;
 
@@ -76,8 +75,22 @@ static int run_bridge(UplinkSource &uplink, DownlinkSink &downlink) {
 }
 
 int main() {
+    const char *override_src_dir = getenv("GSR_CLIPBOARD_EXTENSION_SOURCE_DIR");
+
+    GnomeExtensionInstallConfig install_cfg;
+    install_cfg.extension_uuid = "gpu-screen-recorder-clipboard@dec05eba.com";
+    install_cfg.native_source_dir = (override_src_dir && *override_src_dir)
+        ? override_src_dir
+        : GNOME_CLIPBOARD_EXTENSION_SOURCE_DIR;
+    install_cfg.flatpak_source_dir =
+        "/var/lib/flatpak/app/com.dec05eba.gpu_screen_recorder/current/active/files/share/gsr-ui/gnome-clipboard-extension";
+    install_cfg.log_prefix = "gsr-gnome-clipboard-helper";
+
+    DbusClipboardConfig dbus_cfg;
+    dbus_cfg.extension_install = std::move(install_cfg);
+
     std::unique_ptr<UplinkSource> uplink = std::make_unique<UplinkSocketReceiver>(UPLINK_FD);
-    std::unique_ptr<DownlinkSink> downlink = std::make_unique<GnomeClipboardDbus>(DbusClipboardConfig{});
+    std::unique_ptr<DownlinkSink> downlink = std::make_unique<GnomeClipboardDbus>(std::move(dbus_cfg));
 
     return run_bridge(*uplink, *downlink);
 }
